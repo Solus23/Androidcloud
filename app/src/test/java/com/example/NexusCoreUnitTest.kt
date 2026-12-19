@@ -7,7 +7,9 @@ import com.example.data.local.SessionEntity
 import com.example.data.local.StepResultEntity
 import com.example.data.remote.NexusRestClient
 import com.example.engine.ReportGenerator
+import com.example.engine.TestExecutionEngine
 import org.json.JSONObject
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -126,5 +128,31 @@ class NexusCoreUnitTest {
         val parsed = JSONObject(report.reportJson)
         assertEquals("1.0", parsed.getString("report_version"))
         assertTrue(parsed.getJSONArray("limitations").length() >= 3)
+    }
+
+    @Test
+    fun finalSessionStateReflectsFailuresAndCancellations() {
+        val passedStep = StepResultEntity(1, "s", "s1", 1, "LAUNCH_APP", "", "", "PASSED", "OK", 100, null, null, 1)
+        val failedStep = StepResultEntity(2, "s", "s2", 2, "TAP", "", "", "FAILED", "Missing", 100, null, null, 2)
+        val timeoutStep = StepResultEntity(3, "s", "s3", 3, "WAIT", "", "", "TIMEOUT", "Timed out", 100, null, null, 3)
+        val stoppedStep = StepResultEntity(4, "s", "s4", 4, "TAP", "", "", "STOPPED", "Emergency Stop", 0, null, null, 4)
+
+        assertEquals(SessionState.COMPLETED, TestExecutionEngine.resolveFinalSessionState(false, listOf(passedStep)))
+        assertEquals(SessionState.FAILED, TestExecutionEngine.resolveFinalSessionState(false, listOf(passedStep, failedStep)))
+        assertEquals(SessionState.FAILED, TestExecutionEngine.resolveFinalSessionState(false, listOf(passedStep, timeoutStep)))
+        assertEquals(SessionState.CANCELLED, TestExecutionEngine.resolveFinalSessionState(true, listOf(passedStep)))
+        assertEquals(SessionState.CANCELLED, TestExecutionEngine.resolveFinalSessionState(false, listOf(passedStep, stoppedStep)))
+    }
+
+    @Test
+    fun githubActionsExampleTestPlanMatchesParserSchema() {
+        val candidates = listOf(
+            File("../.github/workflows/nexus-test-plan.example.json"),
+            File(".github/workflows/nexus-test-plan.example.json")
+        )
+        val file = candidates.firstOrNull { it.exists() } ?: error("Example workflow test plan not found")
+        val plan = TestPlanParser.parse(file.readText()).getOrThrow()
+        assertEquals("1.0", plan.planVersion)
+        assertTrue(plan.steps.size >= 4)
     }
 }

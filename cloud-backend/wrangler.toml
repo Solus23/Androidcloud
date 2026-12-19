@@ -20,3 +20,5 @@ database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
 
 # Set secrets securely via Wrangler (never commit values here):
 #   npx wrangler secret put ADMIN_BOOTSTRAP_TOKEN
+#   npx wrangler secret put GITHUB_TOKEN            # Optional: posts QA summary comments to PRs
+#   npx wrangler secret put ALLOWED_SIGNER_SHA256   # Optional: comma-separated hex signer allowlist

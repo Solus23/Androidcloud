@@ -509,7 +509,19 @@ class NexusViewModel(
                 if (uploadRes.isSuccess) {
                     repo.dao.markReportUploaded(report.reportId, true)
                 }
-                emitMessage("Complete: ${report.passedSteps} passed, ${report.failedSteps} failed, ${report.skippedSteps} skipped (synced)")
+                val currentSettings = repo.prefs.settings.first()
+                var backendNote = ""
+                if (currentSettings.backendBaseUrl.isNotBlank() && app.secureStore.hasCredentials()) {
+                    val shotPaths = repo.dao.getStepResults(session.sessionId)
+                        .mapNotNull { it.screenshotPath }
+                        .distinct()
+                    val shotCount = repo.uploadScreenshotsToBackend(session.sessionId, shotPaths).getOrDefault(0)
+                    val restReportOk = repo.uploadReportToBackend(report).isSuccess
+                    if (restReportOk) {
+                        backendNote = " · REST + $shotCount shot(s) synced"
+                    }
+                }
+                emitMessage("Complete: ${report.passedSteps} passed, ${report.failedSteps} failed, ${report.skippedSteps} skipped (synced$backendNote)")
             }.onFailure { err ->
                 emitMessage(err.message ?: "Test execution failed")
             }

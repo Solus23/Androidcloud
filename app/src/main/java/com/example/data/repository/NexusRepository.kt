@@ -24,7 +24,10 @@ import com.example.data.remote.NexusRestClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.util.UUID
 
 class NexusRepository(
@@ -192,12 +195,25 @@ class NexusRepository(
             runCatching {
                 api.acknowledgeCommand(cmd.commandId, CommandAckRequest(deviceId))
                 if (cmd.type.equals("TEST_SESSION", ignoreCase = true) ||
-                    cmd.type.equals("REQUEST_APPROVAL", ignoreCase = true)
+                    cmd.type.equals("REQUEST_APPROVAL", ignoreCase = true) ||
+                    cmd.type.equals("SESSION_APPROVAL_REQUEST", ignoreCase = true)
                 ) {
                     val sessionId = cmd.sessionId ?: "sess-${UUID.randomUUID().toString().take(8)}"
                     val pkg = cmd.packageName.orEmpty().ifBlank { "unknown.package" }
                     val planJson = cmd.testPlanJson?.takeIf { it.isNotBlank() }
                         ?: TestPlanParser.toJson(TestPlanParser.createStarterPlan(pkg))
+                    val commitTag = buildString {
+                        if (!cmd.repo.isNullOrBlank()) append(cmd.repo)
+                        if (!cmd.commitSha.isNullOrBlank()) {
+                            if (isNotEmpty()) append(" @ ")
+                            append(cmd.commitSha.take(7))
+                        }
+                        if (cmd.prNumber != null) append(" (PR #${cmd.prNumber})")
+                    }
+                    val objectives = buildString {
+                        append(cmd.testObjectives ?: "Agent-requested real-device verification")
+                        if (commitTag.isNotBlank()) append(" [$commitTag]")
+                    }
                     dao.upsertSession(
                         SessionEntity(
                             sessionId = sessionId,
@@ -210,7 +226,7 @@ class NexusRepository(
                             apkVersion = cmd.apkVersion ?: "unknown",
                             apkSha256 = cmd.apkSha256.orEmpty(),
                             state = SessionState.PENDING_APPROVAL.name,
-                            testObjectives = cmd.testObjectives ?: "Agent-requested real-device verification",
+                            testObjectives = objectives,
                             requestedOperations = cmd.requestedOperations?.joinToString(", ") ?: "INSTALL, LAUNCH, A11Y_CHECK, SCREENSHOT",
                             requiredPermissions = cmd.requiredPermissions?.joinToString(", ") ?: "Accessibility, MediaProjection",
                             dataCollectionScope = cmd.dataCollectionScope ?: "Step outcomes, screenshots, permitted diagnostics",
@@ -224,7 +240,12 @@ class NexusRepository(
                             completedAt = null
                         )
                     )
-                    logAudit("SESSION_RECEIVED", cmd.agentDisplayName ?: "agent", "Queued pending approval for $pkg", sessionId)
+                    val detail = if (commitTag.isNotBlank()) {
+                        "Queued pending approval for $pkg ($commitTag)"
+                    } else {
+                        "Queued pending approval for $pkg"
+                    }
+                    logAudit("SESSION_RECEIVED", cmd.agentDisplayName ?: "agent", detail, sessionId)
                     accepted++
                 }
             }
@@ -374,5 +395,35 @@ class NexusRepository(
             logAudit("REPORT_UPLOADED", "device", "Uploaded report ${report.reportId} to backend", report.sessionId)
             "Report uploaded to backend"
         }
+    }
+
+    suspend fun uploadScreenshotsToBackend(sessionId: String, screenshotPaths: List<String>): Result<Int> {
+        val current = prefs.settings.first()
+        if (current.backendBaseUrl.isBlank() || !secureStore.hasCredentials()) {
+            return Result.success(0)
+        }
+        val api = NexusRestClient.build(current.backendBaseUrl) { secureStore.getAccessToken() }
+            .getOrElse { return Result.failure(it) }
+        var uploaded = 0
+        for (rawPath in screenshotPaths.distinct()) {
+            val file = File(rawPath)
+            if (!file.exists() || !file.canRead()) continue
+            val mediaType = if (file.extension.equals("webp", ignoreCase = true)) {
+                "image/webp".toMediaType()
+            } else {
+                "image/png".toMediaType()
+            }
+            val part = MultipartBody.Part.createFormData(
+                "file",
+                file.name,
+                file.asRequestBody(mediaType)
+            )
+            val resp = runCatching { api.uploadScreenshot(sessionId, part) }.getOrNull()
+            if (resp != null && resp.isSuccessful) uploaded++
+        }
+        if (uploaded > 0) {
+            logAudit("SCREENSHOTS_UPLOADED", "device", "Uploaded $uploaded screenshot(s) to backend", sessionId)
+        }
+        return Result.success(uploaded)
     }
 }

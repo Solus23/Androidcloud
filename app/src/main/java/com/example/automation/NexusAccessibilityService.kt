@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,12 @@ class NexusAccessibilityService : AccessibilityService() {
         val approved = _activeTargetPackage.value ?: return
         if (event?.packageName?.toString() != approved) return
         _lastApprovedPackageSeen.value = approved
+        val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) {
+            lastUiChangeEpochMs = System.currentTimeMillis()
+        }
     }
 
     override fun onInterrupt() {
@@ -239,10 +246,24 @@ class NexusAccessibilityService : AccessibilityService() {
         return null
     }
 
+    suspend fun awaitUiSettled(quietWindowMs: Long = 500L, maxWaitMs: Long = 3500L): Boolean {
+        val start = System.currentTimeMillis()
+        lastUiChangeEpochMs = start
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            val quietFor = System.currentTimeMillis() - lastUiChangeEpochMs
+            if (quietFor >= quietWindowMs) return true
+            delay(100L)
+        }
+        return false
+    }
+
     companion object {
         @Volatile
         var instance: NexusAccessibilityService? = null
             private set
+
+        @Volatile
+        private var lastUiChangeEpochMs: Long = 0L
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -255,6 +276,7 @@ class NexusAccessibilityService : AccessibilityService() {
 
         fun setApprovedTarget(packageName: String) {
             _activeTargetPackage.value = packageName.trim().takeIf { it.isNotEmpty() }
+            lastUiChangeEpochMs = System.currentTimeMillis()
         }
 
         fun clearApprovedTarget() {

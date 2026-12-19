@@ -1,0 +1,42 @@
+{
+  "plan_version": "1.0",
+  "name": "GitHub CI Real-Device Smoke Test",
+  "target_package": "com.example.target",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "LAUNCH_APP",
+      "target_description": "Launch target application",
+      "expected_result": "App opens into foreground",
+      "timeout_ms": 12000
+    },
+    {
+      "step_id": "s2",
+      "action": "WAIT",
+      "input_data": "1500",
+      "target_description": "Wait for initial screen to settle",
+      "expected_result": "Initial layout settled"
+    },
+    {
+      "step_id": "s3",
+      "action": "CHECK_ACCESSIBILITY_NODE",
+      "target_description": "Audit visible UI accessibility tree",
+      "expected_result": "Hierarchy inspected without crash",
+      "capture_screenshot": true
+    },
+    {
+      "step_id": "s4",
+      "action": "SCROLL",
+      "input_data": "DOWN",
+      "target_description": "Verify primary vertical scrolling",
+      "expected_result": "Screen scrolls smoothly"
+    },
+    {
+      "step_id": "s5",
+      "action": "CAPTURE_SCREEN",
+      "target_description": "Capture post-scroll visual evidence",
+      "expected_result": "PNG checkpoint saved and uploaded",
+      "capture_screenshot": true
+    }
+  ]
+}

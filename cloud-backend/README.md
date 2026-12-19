@@ -53,3 +53,19 @@ curl -X POST https://<YOUR-WORKER>/api/v1/admin/agent-tokens \
 
 - Agent tokens **cannot** approve or reject test sessions — only your paired phone can call `POST /api/v1/sessions/:id/approval`.
 - Optionally uncomment the `[[r2_buckets]]` block in `wrangler.toml` for larger screenshot uploads (free tier includes 10 GB storage).
+
+## Connect GitHub Actions (Auto-Build → Queue on Phone → PR Report)
+
+1. In your GitHub repo **Settings → Secrets and variables → Actions**, add:
+   - `NEXUS_BACKEND_URL` — your deployed `https://...workers.dev` URL
+   - `NEXUS_AGENT_TOKEN` — a scoped agent token issued above
+2. The workflow at `.github/workflows/nexus-device-test.yml` builds the debug APK, computes SHA-256 + signer fingerprint, publishes a pre-release download asset, and queues a commit-pinned session. Pushing a newer commit on the same repo/package automatically cancels older pending sessions.
+3. Optional Worker security & PR feedback secrets:
+   ```bash
+   npx wrangler secret put GITHUB_TOKEN            # Posts QA pass/fail summaries on PRs
+   npx wrangler secret put ALLOWED_SIGNER_SHA256   # Restricts accepted APK signer key(s)
+   ```
+   If you already created the D1 database before this update, apply the new columns once:
+   ```bash
+   npx wrangler d1 execute nexus-devicelab --remote --command="ALTER TABLE sessions ADD COLUMN repo TEXT; ALTER TABLE sessions ADD COLUMN commit_sha TEXT; ALTER TABLE sessions ADD COLUMN pr_number INTEGER; ALTER TABLE sessions ADD COLUMN signer_sha256 TEXT;"
+   ```

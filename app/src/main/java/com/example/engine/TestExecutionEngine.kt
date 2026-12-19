@@ -177,12 +177,7 @@ class TestExecutionEngine(
             _liveState.value = ExecutionLiveState(isRunning = false)
         }
 
-        val finalState = when {
-            cancelledByUser -> SessionState.CANCELLED
-            recordedSteps.any { it.outcome == StepOutcome.FAILED.name || it.outcome == StepOutcome.TIMEOUT.name } ->
-                SessionState.COMPLETED
-            else -> SessionState.COMPLETED
-        }
+        val finalState = resolveFinalSessionState(cancelledByUser, recordedSteps)
         repository.transitionSessionState(session.sessionId, finalState, isLocalUserAction = true)
 
         val refreshedSession = repository.dao.getSession(session.sessionId) ?: session
@@ -230,7 +225,11 @@ class TestExecutionEngine(
                 if (res.isSuccess) {
                     outcome = StepOutcome.PASSED
                     detail = res.getOrDefault("Launched ${session.packageName}")
-                    delay(1200L)
+                    if (a11y != null) {
+                        a11y.awaitUiSettled(quietWindowMs = 600L, maxWaitMs = 4000L)
+                    } else {
+                        delay(1200L)
+                    }
                 } else {
                     outcome = StepOutcome.FAILED
                     detail = res.exceptionOrNull()?.message ?: "Failed to launch target app"
@@ -254,6 +253,7 @@ class TestExecutionEngine(
                     val res = a11y.tapElementByDescription(step.targetDescription)
                     outcome = if (res.isSuccess) StepOutcome.PASSED else StepOutcome.FAILED
                     detail = res.getOrElse { it.message ?: "Tap failed" }
+                    if (res.isSuccess) a11y.awaitUiSettled(quietWindowMs = 450L, maxWaitMs = 2500L)
                 }
             }
             StepActionType.SCROLL -> {
@@ -301,8 +301,12 @@ class TestExecutionEngine(
                     val shot = capture.captureCheckpoint(session.sessionId, step.stepId)
                     if (shot != null) {
                         screenshotPath = shot.filePath
-                        outcome = if (shot.warning != null) StepOutcome.PASSED else StepOutcome.PASSED
-                        detail = shot.warning ?: "Captured ${shot.width}x${shot.height} PNG (luminance=${shot.meanLuminance})"
+                        outcome = StepOutcome.PASSED
+                        detail = if (shot.warning != null) {
+                            "WARNING: ${shot.warning}"
+                        } else {
+                            "Captured ${shot.width}x${shot.height} PNG (luminance=${shot.meanLuminance})"
+                        }
                         if (shot.warning != null) {
                             repository.logDiagnostic("VISUAL", "WARNING", shot.warning, session.sessionId)
                         }
@@ -399,4 +403,19 @@ class TestExecutionEngine(
             accessibilityAudit = null,
             executedAt = System.currentTimeMillis()
         )
+
+    companion object {
+        fun resolveFinalSessionState(
+            cancelledByUser: Boolean,
+            recordedSteps: List<StepResultEntity>
+        ): SessionState = when {
+            cancelledByUser || recordedSteps.any { it.outcome == StepOutcome.STOPPED.name } ->
+                SessionState.CANCELLED
+            recordedSteps.any { it.outcome == StepOutcome.FAILED.name || it.outcome == StepOutcome.TIMEOUT.name } ->
+                SessionState.FAILED
+            recordedSteps.none { it.outcome == StepOutcome.PASSED.name } && recordedSteps.isNotEmpty() ->
+                SessionState.FAILED
+            else -> SessionState.COMPLETED
+        }
+    }
 }

@@ -77,6 +77,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     required_permissions_json TEXT DEFAULT '[]',
     data_collection_scope TEXT DEFAULT '',
     test_plan_json TEXT DEFAULT '{}',
+    repo TEXT,
+    commit_sha TEXT,
+    pr_number INTEGER,
+    signer_sha256 TEXT,
     state TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
     approval_note TEXT,
     approved_by_device_id TEXT,
@@ -90,6 +94,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_device_state ON sessions(device_id, state);
+CREATE INDEX IF NOT EXISTS idx_sessions_repo_pkg_state ON sessions(repo, package_name, state);
 CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS commands (

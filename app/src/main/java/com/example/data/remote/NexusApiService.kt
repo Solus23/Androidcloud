@@ -87,7 +87,10 @@ data class CommandDto(
     @Json(name = "test_plan_json") val testPlanJson: String? = null,
     @Json(name = "expires_at") val expiresAt: Long? = null,
     @Json(name = "max_duration_sec") val maxDurationSec: Int? = null,
-    @Json(name = "max_action_count") val maxActionCount: Int? = null
+    @Json(name = "max_action_count") val maxActionCount: Int? = null,
+    val repo: String? = null,
+    @Json(name = "commit_sha") val commitSha: String? = null,
+    @Json(name = "pr_number") val prNumber: Int? = null
 )
 
 data class CommandAckRequest(

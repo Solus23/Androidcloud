@@ -14,6 +14,8 @@ export interface Env {
   DB: D1Database;
   ARTIFACTS?: R2Bucket;
   ADMIN_BOOTSTRAP_TOKEN?: string;
+  GITHUB_TOKEN?: string;
+  ALLOWED_SIGNER_SHA256?: string;
   BACKEND_VERSION?: string;
 }
 
@@ -39,6 +41,10 @@ interface SessionRow {
   required_permissions_json: string;
   data_collection_scope: string;
   test_plan_json: string;
+  repo: string | null;
+  commit_sha: string | null;
+  pr_number: number | null;
+  signer_sha256: string | null;
   state: string;
   approval_note: string | null;
   max_duration_sec: number;
@@ -346,10 +352,11 @@ async function handleCreateSession(
   let apkVersion = clampString(body.apk_version, 80);
   let apkSha256 = clampString(body.apk_sha256, 128);
   let downloadUrl = clampString(body.download_url, 1000) || null;
+  let signerSha256 = clampString(body.signer_sha256, 128).toLowerCase().replace(/[^0-9a-f]/g, "");
 
   if (apkId) {
     const apk = await env.DB.prepare(
-      "SELECT package_name, apk_name, version_name, sha256, download_url FROM apks WHERE apk_id = ?1"
+      "SELECT package_name, apk_name, version_name, sha256, signer_sha256, download_url FROM apks WHERE apk_id = ?1"
     )
       .bind(apkId)
       .first<{
@@ -357,6 +364,7 @@ async function handleCreateSession(
         apk_name: string;
         version_name: string;
         sha256: string;
+        signer_sha256: string;
         download_url: string | null;
       }>();
     if (!apk) return err("Referenced apk_id not found.", 404);
@@ -364,6 +372,7 @@ async function handleCreateSession(
     apkName = apkName || apk.apk_name;
     apkVersion = apkVersion || apk.version_name;
     apkSha256 = apkSha256 || apk.sha256;
+    signerSha256 = signerSha256 || (apk.signer_sha256 ?? "").toLowerCase().replace(/[^0-9a-f]/g, "");
     downloadUrl = downloadUrl || apk.download_url;
   }
 
@@ -371,6 +380,16 @@ async function handleCreateSession(
   if (downloadUrl && !isValidSafeUrl(downloadUrl)) {
     return err("download_url must be a valid HTTPS URL.", 400);
   }
+  if (!isSignerAllowed(env, signerSha256)) {
+    return err("APK signer fingerprint is not in ALLOWED_SIGNER_SHA256 allowlist.", 403);
+  }
+
+  const repoRaw = clampString(body.repo, 200);
+  const repo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoRaw) ? repoRaw : null;
+  const commitShaRaw = clampString(body.commit_sha, 64).toLowerCase();
+  const commitSha = /^[0-9a-f]{7,40}$/.test(commitShaRaw) ? commitShaRaw : null;
+  const prNumberRaw = Number(body.pr_number);
+  const prNumber = Number.isInteger(prNumberRaw) && prNumberRaw > 0 ? prNumberRaw : null;
 
   const sessionId = makeId("ses");
   const commandId = makeId("cmd");
@@ -395,14 +414,29 @@ async function handleCreateSession(
   const agentProvider = actor.kind === "agent" ? actor.provider : clampString(body.agent_provider, 40, "ADMIN");
   const agentDisplayName = actor.kind === "agent" ? actor.displayName : clampString(body.agent_display_name, 120, "Admin Client");
 
+  // Auto-cancel superseded queued/pending sessions for the same repo + package on a newer commit
+  let supersededCount = 0;
+  if (repo && commitSha) {
+    const cancelRes = await env.DB.prepare(
+      `UPDATE sessions
+       SET state = 'CANCELLED', status_message = ?4, updated_at = ?5
+       WHERE device_id = ?1 AND repo = ?2 AND package_name = ?3
+         AND commit_sha IS NOT NULL AND commit_sha != ?6
+         AND state IN ('CREATED', 'PENDING_APPROVAL', 'APPROVED', 'QUEUED')`
+    )
+      .bind(deviceId, repo, packageName, `Superseded by commit ${commitSha.slice(0, 7)}`, createdAt, commitSha)
+      .run();
+    supersededCount = cancelRes.meta?.changes ?? 0;
+  }
+
   await env.DB.prepare(
     `INSERT INTO sessions (
       session_id, device_id, apk_id, agent_id, agent_provider, agent_display_name,
       package_name, apk_name, apk_version, apk_sha256, download_url,
       test_objectives, requested_operations_json, required_permissions_json,
-      data_collection_scope, test_plan_json, state, max_duration_sec,
-      max_action_count, expires_at, created_at, updated_at
-    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,'PENDING_APPROVAL',?17,?18,?19,?20,?20)`
+      data_collection_scope, test_plan_json, repo, commit_sha, pr_number, signer_sha256,
+      state, max_duration_sec, max_action_count, expires_at, created_at, updated_at
+    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,'PENDING_APPROVAL',?21,?22,?23,?24,?24)`
   )
     .bind(
       sessionId,
@@ -421,6 +455,10 @@ async function handleCreateSession(
       JSON.stringify(requiredPermissions),
       dataCollectionScope,
       testPlanJson,
+      repo,
+      commitSha,
+      prNumber,
+      signerSha256 || null,
       maxDurationSec,
       maxActionCount,
       expiresAt,
@@ -430,7 +468,7 @@ async function handleCreateSession(
 
   const commandPayload = {
     command_id: commandId,
-    type: "SESSION_APPROVAL_REQUEST",
+    type: "TEST_SESSION",
     session_id: sessionId,
     apk_id: apkId,
     agent_id: actor.id,
@@ -441,6 +479,9 @@ async function handleCreateSession(
     apk_version: apkVersion,
     apk_sha256: apkSha256,
     download_url: downloadUrl,
+    repo,
+    commit_sha: commitSha,
+    pr_number: prNumber,
     test_objectives: testObjectives,
     requested_operations: requestedOperations,
     required_permissions: requiredPermissions,
@@ -454,10 +495,16 @@ async function handleCreateSession(
   await env.DB.prepare(
     "INSERT INTO commands (command_id, device_id, session_id, type, payload_json, status, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,'PENDING',?6,?6)"
   )
-    .bind(commandId, deviceId, sessionId, "SESSION_APPROVAL_REQUEST", JSON.stringify(commandPayload), createdAt)
+    .bind(commandId, deviceId, sessionId, "TEST_SESSION", JSON.stringify(commandPayload), createdAt)
     .run();
 
-  await logAudit(env, actor, "SESSION_CREATED", sessionId, `Created for ${packageName} on ${deviceId}`);
+  await logAudit(
+    env,
+    actor,
+    "SESSION_CREATED",
+    sessionId,
+    `Created for ${packageName} on ${deviceId}${commitSha ? ` @ ${commitSha.slice(0, 7)}` : ""}${supersededCount > 0 ? ` (cancelled ${supersededCount} older)` : ""}`
+  );
 
   return json(
     {
@@ -465,11 +512,84 @@ async function handleCreateSession(
       session_id: sessionId,
       command_id: commandId,
       device_id: deviceId,
+      repo,
+      commit_sha: commitSha,
+      pr_number: prNumber,
+      superseded_cancelled: supersededCount,
       state: "PENDING_APPROVAL",
       expires_at: expiresAt,
     },
     201
   );
+}
+
+function isSignerAllowed(env: Env, signerSha256: string): boolean {
+  const raw = env.ALLOWED_SIGNER_SHA256?.trim();
+  if (!raw) return true; // Allowlist optional
+  const allowed = raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase().replace(/[^0-9a-f]/g, ""))
+    .filter((s) => s.length >= 16);
+  if (allowed.length === 0) return true;
+  if (!signerSha256) return false;
+  return allowed.some((entry) => timingSafeEqualHex(signerSha256, entry));
+}
+
+function sanitizeMd(input: unknown, maxLen = 160): string {
+  return String(input ?? "")
+    .replace(/```/g, "'''")
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+async function postGitHubPrReportComment(
+  env: Env,
+  session: SessionRow,
+  reportRaw: string,
+  screenshotCount: number
+): Promise<boolean> {
+  if (!env.GITHUB_TOKEN || !session.repo || !session.pr_number) return false;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(session.repo)) return false;
+
+  const parsed = safeJsonParse<Record<string, unknown>>(reportRaw, {});
+  const summary = (parsed.summary ?? {}) as Record<string, unknown>;
+  const device = (parsed.device ?? {}) as Record<string, unknown>;
+  const steps = Array.isArray(parsed.steps) ? (parsed.steps as Array<Record<string, unknown>>) : [];
+  const failedSteps = steps.filter((s) => s.outcome === "FAILED" || s.outcome === "TIMEOUT");
+
+  const statusLabel = sanitizeMd(summary.status ?? "completed", 40);
+  const shortSha = session.commit_sha ? session.commit_sha.slice(0, 7) : "unknown";
+  const lines = [
+    `### NEXUS DeviceLab — Real-Device Report (\`${shortSha}\`)`,
+    `- **Device:** ${sanitizeMd(device.model ?? "Android", 60)} (Android ${sanitizeMd(device.android_version ?? "?", 16)})`,
+    `- **Package:** \`${sanitizeMd(session.package_name, 120)}\``,
+    `- **Status:** \`${statusLabel}\` — ✅ **${Number(summary.passed ?? 0)} passed**, ❌ **${Number(summary.failed ?? 0)} failed**, ⏭️ **${Number(summary.skipped ?? 0)} skipped**`,
+    `- **Screenshots captured:** ${screenshotCount}`,
+    `- **Session ID:** \`${sanitizeMd(session.session_id, 64)}\``,
+  ];
+
+  if (failedSteps.length > 0) {
+    lines.push("", "**Failed / Timed-out Steps:**");
+    for (const s of failedSteps.slice(0, 10)) {
+      lines.push(`- \`${sanitizeMd(s.step_id, 24)}\` **${sanitizeMd(s.action, 32)}** (${sanitizeMd(s.outcome, 16)}): ${sanitizeMd(s.detail, 200)}`);
+    }
+  }
+
+  const resp = await fetch(
+    `https://api.github.com/repos/${session.repo}/issues/${session.pr_number}/comments`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "nexus-devicelab-worker/1.0",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ body: lines.join("\n") }),
+    }
+  );
+  return resp.ok;
 }
 
 async function handleQueueApprovedSession(
@@ -563,6 +683,10 @@ async function handleSubmitApk(
   if (downloadUrl && !isValidSafeUrl(downloadUrl)) {
     return err("download_url must be a valid HTTPS URL.", 400);
   }
+  const signerSha256 = clampString(body.signer_sha256, 128).toLowerCase().replace(/[^0-9a-f]/g, "");
+  if (!isSignerAllowed(env, signerSha256)) {
+    return err("APK signer fingerprint is not in ALLOWED_SIGNER_SHA256 allowlist.", 403);
+  }
 
   const apkId = makeId("apk");
   const ts = nowMs();
@@ -581,7 +705,7 @@ async function handleSubmitApk(
       sha256,
       Math.max(0, Number(body.size_bytes ?? 0) || 0),
       downloadUrl,
-      clampString(body.signer_sha256, 128),
+      signerSha256,
       JSON.stringify(clampStringArray(body.abi_list, 8, 32)),
       actor.id,
       ts
@@ -1083,7 +1207,31 @@ export default {
             .bind(sessionId, raw, nowMs())
             .run();
           await logAudit(env, actor, "REPORT_UPLOADED", sessionId, `${raw.length} bytes`);
-          return json({ ok: true, session_id: sessionId });
+
+          // Best-effort GitHub PR comment callback when linked to a pull request & GITHUB_TOKEN is set
+          let githubCommentPosted = false;
+          try {
+            const session = await env.DB.prepare("SELECT * FROM sessions WHERE session_id = ?1")
+              .bind(sessionId)
+              .first<SessionRow>();
+            if (session && session.repo && session.pr_number) {
+              const shots = await env.DB.prepare(
+                "SELECT COUNT(*) AS cnt FROM screenshots WHERE session_id = ?1"
+              )
+                .bind(sessionId)
+                .first<{ cnt: number }>();
+              githubCommentPosted = await postGitHubPrReportComment(
+                env,
+                session,
+                raw,
+                shots?.cnt ?? 0
+              );
+            }
+          } catch {
+            githubCommentPosted = false;
+          }
+
+          return json({ ok: true, session_id: sessionId, github_comment_posted: githubCommentPosted });
         }
       }
 

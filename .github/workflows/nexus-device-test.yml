@@ -1,0 +1,203 @@
+name: NEXUS Real-Device Test
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      test_plan_path:
+        description: "Path to JSON test plan file"
+        required: false
+        default: ".github/workflows/nexus-test-plan.example.json"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-queue-device-test:
+    name: Build Debug APK & Queue on Galaxy A14 5G
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure debug keystore exists for reproducible CI signing
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=NEXUS CI,OU=DeviceLab,O=Android,L=Cloud,S=NA,C=US"
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Locate APK, compute SHA-256, and extract signer fingerprint
+        id: apk
+        run: |
+          APK_PATH="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "No debug APK found under app/build/outputs/apk/debug" >&2
+            exit 1
+          fi
+          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          SIZE_BYTES="$(stat -c%s "$APK_PATH")"
+          SIGNER_SHA256="$(keytool -printcert -jarfile "$APK_PATH" \
+            | awk -F': ' '/SHA256:/ {print $2; exit}' \
+            | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          PKG_NAME="$(grep -oE 'applicationId\s*=\s*"[^"]+"' app/build.gradle.kts \
+            | head -n 1 | sed -E 's/.*"([^"]+)"/\1/')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          SAFE_NAME="nexus-build-${SHORT_SHA}.apk"
+          cp "$APK_PATH" "$SAFE_NAME"
+
+          {
+            echo "apk_file=$SAFE_NAME"
+            echo "sha256=$SHA256"
+            echo "size_bytes=$SIZE_BYTES"
+            echo "signer_sha256=${SIGNER_SHA256:-}"
+            echo "package_name=${PKG_NAME:-com.example}"
+            echo "short_sha=$SHORT_SHA"
+            echo "release_tag=ci-${SHORT_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Built $SAFE_NAME ($SIZE_BYTES bytes) sha256=$SHA256 pkg=${PKG_NAME:-com.example}"
+
+      - name: Upload APK as GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-debug-apk-${{ steps.apk.outputs.short_sha }}
+          path: ${{ steps.apk.outputs.apk_file }}
+          retention-days: 7
+
+      - name: Publish pre-release asset for HTTPS phone download
+        id: release
+        if: env.NEXUS_BACKEND_URL != '' && env.NEXUS_AGENT_TOKEN != ''
+        env:
+          NEXUS_BACKEND_URL: ${{ secrets.NEXUS_BACKEND_URL }}
+          NEXUS_AGENT_TOKEN: ${{ secrets.NEXUS_AGENT_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.apk.outputs.release_tag }}"
+          FILE="${{ steps.apk.outputs.apk_file }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$FILE" --clobber
+          else
+            gh release create "$TAG" "$FILE" \
+              --prerelease \
+              --title "CI Build ${{ steps.apk.outputs.short_sha }}" \
+              --notes "Automated build for NEXUS DeviceLab real-device testing."
+          fi
+          DOWNLOAD_URL="$(gh release view "$TAG" --json assets --jq '.assets[0].url')"
+          echo "download_url=$DOWNLOAD_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Register APK & create commit-pinned test session on NEXUS Backend
+        if: env.NEXUS_BACKEND_URL != '' && env.NEXUS_AGENT_TOKEN != ''
+        env:
+          NEXUS_BACKEND_URL: ${{ secrets.NEXUS_BACKEND_URL }}
+          NEXUS_AGENT_TOKEN: ${{ secrets.NEXUS_AGENT_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          PLAN_PATH: ${{ inputs.test_plan_path || '.github/workflows/nexus-test-plan.example.json' }}
+        run: |
+          set -euo pipefail
+          BASE_URL="${NEXUS_BACKEND_URL%/}"
+
+          APK_PAYLOAD="$(jq -n \
+            --arg pkg "${{ steps.apk.outputs.package_name }}" \
+            --arg apk_name "${{ steps.apk.outputs.apk_file }}" \
+            --arg version "ci-${{ steps.apk.outputs.short_sha }}" \
+            --arg sha256 "${{ steps.apk.outputs.sha256 }}" \
+            --arg signer "${{ steps.apk.outputs.signer_sha256 }}" \
+            --arg url "${{ steps.release.outputs.download_url }}" \
+            --argjson size "${{ steps.apk.outputs.size_bytes }}" \
+            '{
+              package_name: $pkg,
+              apk_name: $apk_name,
+              version_name: $version,
+              sha256: $sha256,
+              signer_sha256: $signer,
+              download_url: $url,
+              size_bytes: $size,
+              abi_list: ["arm64-v8a", "armeabi-v7a"]
+            }')"
+
+          APK_RESP="$(curl -sfS -X POST "$BASE_URL/api/v1/apks/upload" \
+            -H "Authorization: Bearer $NEXUS_AGENT_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$APK_PAYLOAD")"
+          APK_ID="$(echo "$APK_RESP" | jq -r '.apk_id')"
+          echo "Registered APK: $APK_ID"
+
+          if [ -f "$PLAN_PATH" ]; then
+            TEST_PLAN_JSON="$(jq -c --arg pkg "${{ steps.apk.outputs.package_name }}" '.target_package = $pkg' "$PLAN_PATH")"
+          else
+            TEST_PLAN_JSON="$(jq -cn --arg pkg "${{ steps.apk.outputs.package_name }}" '{
+              plan_version: "1.0",
+              name: "CI Smoke Test",
+              target_package: $pkg,
+              steps: [
+                { step_id: "s1", action: "LAUNCH_APP", target_description: "Launch built app", expected_result: "App opens" },
+                { step_id: "s2", action: "WAIT", input_data: "1500", target_description: "Initial settle", expected_result: "UI rendered" },
+                { step_id: "s3", action: "CHECK_ACCESSIBILITY_NODE", target_description: "Audit hierarchy", expected_result: "Nodes inspected" },
+                { step_id: "s4", action: "CAPTURE_SCREEN", target_description: "Home screen evidence", expected_result: "Screenshot captured", capture_screenshot: true }
+              ]
+            }')"
+          fi
+
+          SESSION_PAYLOAD="$(jq -n \
+            --arg apk_id "$APK_ID" \
+            --arg pkg "${{ steps.apk.outputs.package_name }}" \
+            --arg repo "${{ github.repository }}" \
+            --arg sha "${{ github.sha }}" \
+            --arg pr "$PR_NUMBER" \
+            --arg signer "${{ steps.apk.outputs.signer_sha256 }}" \
+            --arg obj "Automated CI verification for commit ${{ steps.apk.outputs.short_sha }}" \
+            --arg plan "$TEST_PLAN_JSON" \
+            '{
+              apk_id: $apk_id,
+              package_name: $pkg,
+              repo: $repo,
+              commit_sha: $sha,
+              pr_number: (if $pr == "" then null else ($pr | tonumber) end),
+              signer_sha256: $signer,
+              test_objectives: $obj,
+              test_plan_json: $plan,
+              max_duration_sec: 240,
+              max_action_count: 25
+            }')"
+
+          SES_RESP="$(curl -sfS -X POST "$BASE_URL/api/v1/sessions" \
+            -H "Authorization: Bearer $NEXUS_AGENT_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$SESSION_PAYLOAD")"
+          echo "Queued NEXUS session: $SES_RESP"
+
+      - name: Notice when NEXUS backend secrets are not configured
+        if: env.NEXUS_BACKEND_URL == '' || env.NEXUS_AGENT_TOKEN == ''
+        env:
+          NEXUS_BACKEND_URL: ${{ secrets.NEXUS_BACKEND_URL }}
+          NEXUS_AGENT_TOKEN: ${{ secrets.NEXUS_AGENT_TOKEN }}
+        run: |
+          {
+            echo "### NEXUS DeviceLab CI Build Complete"
+            echo "- APK built and uploaded as workflow artifact (\`${{ steps.apk.outputs.apk_file }}\`)."
+            echo "- SHA-256: \`${{ steps.apk.outputs.sha256 }}\`"
+            echo "- To auto-queue this APK on your Galaxy A14 5G, add repository secrets **NEXUS_BACKEND_URL** and **NEXUS_AGENT_TOKEN**."
+          } >> "$GITHUB_STEP_SUMMARY"
