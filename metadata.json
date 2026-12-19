@@ -1,0 +1,6 @@
+{
+  "name": "NEXUS DeviceLab",
+  "description": "Universal AI agent real-device Android testing companion for Galaxy A14 5G with Keystore REST auth, PackageInstaller, Accessibility, and MediaProjection automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

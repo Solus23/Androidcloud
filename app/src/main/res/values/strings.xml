@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NEXUS Lab</string>
+    <string name="accessibility_service_label">NEXUS DeviceLab Automation</string>
+    <string name="accessibility_service_description">Executes pre-approved AI-agent UI test steps (tap, scroll, text entry, and node inspection) strictly inside the currently approved target test package. Never reads unrelated apps or runs without explicit session approval. Emergency Stop halts all actions immediately.</string>
+    <string name="notif_channel_session_name">Test Sessions</string>
+    <string name="notif_channel_session_desc">Progress, approval requests, completion, and stop controls for NEXUS DeviceLab test sessions.</string>
+    <string name="notif_channel_capture_name">Screen Capture</string>
+    <string name="notif_channel_capture_desc">Active MediaProjection screen-capture indicator during approved test sessions.</string>
+    <string name="action_emergency_stop">Emergency Stop</string>
+    <string name="nav_lab">Lab</string>
+    <string name="nav_sessions">Sessions</string>
+    <string name="nav_apks">APKs</string>
+    <string name="nav_reports">Reports</string>
+    <string name="nav_system">System</string>
+</resources>
