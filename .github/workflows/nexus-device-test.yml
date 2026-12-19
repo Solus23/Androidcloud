@@ -98,12 +98,29 @@ jobs:
           path: ${{ steps.apk.outputs.apk_file }}
           retention-days: 7
 
-      - name: Publish pre-release asset for HTTPS phone download
-        id: release
-        if: env.NEXUS_BACKEND_URL != '' && env.NEXUS_AGENT_TOKEN != ''
+      - name: Check NEXUS backend secret configuration
+        id: nexus_cfg
         env:
           NEXUS_BACKEND_URL: ${{ secrets.NEXUS_BACKEND_URL }}
           NEXUS_AGENT_TOKEN: ${{ secrets.NEXUS_AGENT_TOKEN }}
+        run: |
+          HAS_URL="false"
+          HAS_TOKEN="false"
+          if [ -n "$NEXUS_BACKEND_URL" ]; then HAS_URL="true"; fi
+          if [ -n "$NEXUS_AGENT_TOKEN" ]; then HAS_TOKEN="true"; fi
+          CONFIGURED="false"
+          if [ "$HAS_URL" = "true" ] && [ "$HAS_TOKEN" = "true" ]; then CONFIGURED="true"; fi
+          {
+            echo "has_url=$HAS_URL"
+            echo "has_token=$HAS_TOKEN"
+            echo "configured=$CONFIGURED"
+          } >> "$GITHUB_OUTPUT"
+          echo "NEXUS_BACKEND_URL present: $HAS_URL | NEXUS_AGENT_TOKEN present: $HAS_TOKEN"
+
+      - name: Publish pre-release asset for HTTPS phone download
+        id: release
+        if: github.event_name != 'pull_request' || steps.nexus_cfg.outputs.configured == 'true'
+        env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.apk.outputs.release_tag }}"
@@ -120,7 +137,7 @@ jobs:
           echo "download_url=$DOWNLOAD_URL" >> "$GITHUB_OUTPUT"
 
       - name: Register APK & create commit-pinned test session on NEXUS Backend
-        if: env.NEXUS_BACKEND_URL != '' && env.NEXUS_AGENT_TOKEN != ''
+        if: steps.nexus_cfg.outputs.configured == 'true'
         env:
           NEXUS_BACKEND_URL: ${{ secrets.NEXUS_BACKEND_URL }}
           NEXUS_AGENT_TOKEN: ${{ secrets.NEXUS_AGENT_TOKEN }}
@@ -201,14 +218,12 @@ jobs:
           echo "Queued NEXUS session: $SES_RESP"
 
       - name: Notice when NEXUS backend secrets are not configured
-        if: env.NEXUS_BACKEND_URL == '' || env.NEXUS_AGENT_TOKEN == ''
-        env:
-          NEXUS_BACKEND_URL: ${{ secrets.NEXUS_BACKEND_URL }}
-          NEXUS_AGENT_TOKEN: ${{ secrets.NEXUS_AGENT_TOKEN }}
+        if: steps.nexus_cfg.outputs.configured != 'true'
         run: |
           {
             echo "### NEXUS DeviceLab CI Build Complete"
             echo "- APK built and uploaded as workflow artifact (\`${{ steps.apk.outputs.apk_file }}\`)."
             echo "- SHA-256: \`${{ steps.apk.outputs.sha256 }}\`"
-            echo "- To auto-queue this APK on your Galaxy A14 5G, add repository secrets **NEXUS_BACKEND_URL** and **NEXUS_AGENT_TOKEN**."
+            echo "- Secret check: \`NEXUS_BACKEND_URL\` present = \`${{ steps.nexus_cfg.outputs.has_url }}\`, \`NEXUS_AGENT_TOKEN\` present = \`${{ steps.nexus_cfg.outputs.has_token }}\`."
+            echo "- To auto-queue this APK on your Galaxy A14 5G, add repository secrets **NEXUS_BACKEND_URL** and **NEXUS_AGENT_TOKEN** under Settings → Secrets and variables → Actions."
           } >> "$GITHUB_STEP_SUMMARY"
