@@ -1,0 +1,224 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSessionState(state) {
+      return state in [
+        'CREATED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED',
+        'QUEUED', 'INSTALLING', 'READY', 'RUNNING',
+        'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'
+      ];
+    }
+
+    function isTerminalState(state) {
+      return state in ['REJECTED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidDevice(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 120 &&
+        data.androidVersion is string && data.androidVersion.size() >= 1 && data.androidVersion.size() <= 40 &&
+        data.sdkInt is int && data.sdkInt >= 21 && data.sdkInt <= 60 &&
+        (!('supportedAbis' in data) || (data.supportedAbis is list && data.supportedAbis.size() <= 8 && (data.supportedAbis.size() == 0 || data.supportedAbis[0] is string))) &&
+        (!('batteryPercent' in data) || (data.batteryPercent is int && data.batteryPercent >= -1 && data.batteryPercent <= 100)) &&
+        (!('charging' in data) || data.charging is bool) &&
+        (!('ramAvailableMb' in data) || (data.ramAvailableMb is int && data.ramAvailableMb >= 0 && data.ramAvailableMb <= 200000)) &&
+        (!('networkTransport' in data) || (data.networkTransport is string && data.networkTransport.size() <= 40)) &&
+        (!('accessibilityEnabled' in data) || data.accessibilityEnabled is bool) &&
+        (!('canInstallPackages' in data) || data.canInstallPackages is bool) &&
+        (!('mediaProjectionActive' in data) || data.mediaProjectionActive is bool) &&
+        (!('activeSessionId' in data) || (data.activeSessionId is string && data.activeSessionId.size() <= 128)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSession(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128 &&
+        data.agentProvider is string && data.agentProvider.size() >= 1 && data.agentProvider.size() <= 40 &&
+        data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 200 &&
+        data.state is string && isValidSessionState(data.state) &&
+        (!('agentId' in data) || (data.agentId is string && data.agentId.size() <= 128)) &&
+        (!('agentDisplayName' in data) || (data.agentDisplayName is string && data.agentDisplayName.size() <= 120)) &&
+        (!('apkName' in data) || (data.apkName is string && data.apkName.size() <= 200)) &&
+        (!('apkVersion' in data) || (data.apkVersion is string && data.apkVersion.size() <= 80)) &&
+        (!('apkSha256' in data) || (data.apkSha256 is string && data.apkSha256.size() <= 128)) &&
+        (!('testObjectives' in data) || (data.testObjectives is string && data.testObjectives.size() <= 1000)) &&
+        (!('requestedOperations' in data) || (data.requestedOperations is string && data.requestedOperations.size() <= 400)) &&
+        (!('requiredPermissions' in data) || (data.requiredPermissions is string && data.requiredPermissions.size() <= 400)) &&
+        (!('dataCollectionScope' in data) || (data.dataCollectionScope is string && data.dataCollectionScope.size() <= 500)) &&
+        (!('maxDurationSec' in data) || (data.maxDurationSec is int && data.maxDurationSec >= 10 && data.maxDurationSec <= 3600)) &&
+        (!('maxActionCount' in data) || (data.maxActionCount is int && data.maxActionCount >= 1 && data.maxActionCount <= 500)) &&
+        (!('testPlanJson' in data) || (data.testPlanJson is string && data.testPlanJson.size() <= 30000)) &&
+        (!('approvalNote' in data) || (data.approvalNote is string && data.approvalNote.size() <= 500)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidApk(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.apkId is string && data.apkId.size() >= 1 && data.apkId.size() <= 128 &&
+        data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 200 &&
+        data.sha256 is string && data.sha256.size() >= 1 && data.sha256.size() <= 128 &&
+        data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 600000000 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 200)) &&
+        (!('versionName' in data) || (data.versionName is string && data.versionName.size() <= 80)) &&
+        (!('versionCode' in data) || (data.versionCode is int && data.versionCode >= 0)) &&
+        (!('hashVerified' in data) || data.hashVerified is bool) &&
+        (!('signerSha256' in data) || (data.signerSha256 is string && data.signerSha256.size() <= 128)) &&
+        (!('abiCompatible' in data) || data.abiCompatible is bool) &&
+        (!('source' in data) || (data.source is string && data.source.size() <= 40)) &&
+        (!('installState' in data) || (data.installState is string && data.installState.size() <= 40)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReport(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.reportId is string && data.reportId.size() >= 1 && data.reportId.size() <= 128 &&
+        data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128 &&
+        data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 200 &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 60 &&
+        data.totalSteps is int && data.totalSteps >= 0 && data.totalSteps <= 1000 &&
+        data.passedSteps is int && data.passedSteps >= 0 && data.passedSteps <= 1000 &&
+        data.failedSteps is int && data.failedSteps >= 0 && data.failedSteps <= 1000 &&
+        data.skippedSteps is int && data.skippedSteps >= 0 && data.skippedSteps <= 1000 &&
+        (!('screenshotCount' in data) || (data.screenshotCount is int && data.screenshotCount >= 0 && data.screenshotCount <= 500)) &&
+        (!('reportJson' in data) || (data.reportJson is string && data.reportJson.size() <= 250000)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- User-Scoped Subcollections ---
+    match /users/{userId}/devices/{deviceId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(deviceId);
+
+      allow create: if isOwner(userId) && isValidId(deviceId) &&
+        incoming().keys().hasAll(['userId', 'deviceId', 'deviceName', 'model', 'androidVersion', 'sdkInt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'deviceId', 'deviceName', 'model', 'androidVersion', 'sdkInt',
+          'supportedAbis', 'batteryPercent', 'charging', 'ramAvailableMb', 'networkTransport',
+          'accessibilityEnabled', 'canInstallPackages', 'mediaProjectionActive', 'activeSessionId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidDevice(incoming(), userId);
+
+      allow update: if isOwner(userId) && isValidId(deviceId) &&
+        isValidDevice(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'deviceName', 'androidVersion', 'sdkInt', 'supportedAbis',
+          'batteryPercent', 'charging', 'ramAvailableMb', 'networkTransport',
+          'accessibilityEnabled', 'canInstallPackages', 'mediaProjectionActive',
+          'activeSessionId', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(deviceId);
+    }
+
+    match /users/{userId}/sessions/{sessionId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(sessionId);
+
+      allow create: if isOwner(userId) && isValidId(sessionId) &&
+        incoming().keys().hasAll(['userId', 'sessionId', 'agentProvider', 'packageName', 'state', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'sessionId', 'agentId', 'agentProvider', 'agentDisplayName',
+          'packageName', 'apkName', 'apkVersion', 'apkSha256', 'state',
+          'testObjectives', 'requestedOperations', 'requiredPermissions', 'dataCollectionScope',
+          'maxDurationSec', 'maxActionCount', 'testPlanJson', 'approvalNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidSession(incoming(), userId);
+
+      allow update: if isOwner(userId) && isValidId(sessionId) &&
+        isValidSession(incoming(), userId) &&
+        !isTerminalState(existing().state) &&
+        incoming().userId == existing().userId &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'state', 'approvalNote', 'testObjectives', 'testPlanJson', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(sessionId);
+    }
+
+    match /users/{userId}/apks/{apkId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(apkId);
+
+      allow create: if isOwner(userId) && isValidId(apkId) &&
+        incoming().keys().hasAll(['userId', 'apkId', 'packageName', 'sha256', 'sizeBytes', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'apkId', 'displayName', 'packageName', 'versionName', 'versionCode',
+          'sizeBytes', 'sha256', 'hashVerified', 'signerSha256', 'abiCompatible',
+          'source', 'installState', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidApk(incoming(), userId);
+
+      allow update: if isOwner(userId) && isValidId(apkId) &&
+        isValidApk(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().apkId == existing().apkId &&
+        incoming().sha256 == existing().sha256 &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'installState', 'hashVerified', 'abiCompatible', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(apkId);
+    }
+
+    match /users/{userId}/reports/{reportId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(reportId);
+
+      allow create: if isOwner(userId) && isValidId(reportId) &&
+        incoming().keys().hasAll(['userId', 'reportId', 'sessionId', 'packageName', 'status', 'totalSteps', 'passedSteps', 'failedSteps', 'skippedSteps', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'reportId', 'sessionId', 'packageName', 'status',
+          'totalSteps', 'passedSteps', 'failedSteps', 'skippedSteps',
+          'screenshotCount', 'reportJson', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidReport(incoming(), userId);
+
+      allow update: if false; // Reports are immutable once recorded
+
+      allow delete: if isOwner(userId) && isValidId(reportId);
+    }
+  }
+}

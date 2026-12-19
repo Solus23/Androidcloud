@@ -62,8 +62,12 @@ fun SystemScreen(
     settings: NexusSettings,
     permissions: PermissionSnapshot,
     deviceId: String,
+    userEmail: String?,
+    cloudSyncState: com.example.ui.CloudSyncState,
     credentialFingerprint: String,
     isBusy: Boolean,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
     onPairDevice: (url: String, code: String, name: String) -> Unit,
     onRotateCredentials: () -> Unit,
     onUnpairDevice: () -> Unit,
@@ -99,8 +103,70 @@ fun SystemScreen(
         item {
             SectionHeader(
                 title = "System & Adapters",
-                subtitle = "Keystore pairing, permissions, autonomy bounds & agent specs"
+                subtitle = "Live Firestore cloud, Keystore REST pairing, permissions & specs"
             )
+        }
+
+        // Connected Live Cloud Backend (Firebase Firestore)
+        item {
+            NeumorphicCard(testTag = "cloud_account_card") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("NEXUS Cloud Backend", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                    StatusPill(
+                        label = when (cloudSyncState) {
+                            is com.example.ui.CloudSyncState.Live -> "CONNECTED"
+                            is com.example.ui.CloudSyncState.Syncing -> "SYNCING"
+                            is com.example.ui.CloudSyncState.Error -> "ERROR"
+                        },
+                        tone = when (cloudSyncState) {
+                            is com.example.ui.CloudSyncState.Live -> NeuButtonTone.SUCCESS
+                            is com.example.ui.CloudSyncState.Syncing -> NeuButtonTone.WARNING
+                            is com.example.ui.CloudSyncState.Error -> NeuButtonTone.DANGER
+                        }
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Account: ${userEmail ?: "Signed in"} · Database: Firebase Firestore (owner-isolated)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary
+                )
+                if (cloudSyncState is com.example.ui.CloudSyncState.Live) {
+                    Text(
+                        text = "Synced: ${cloudSyncState.devices} device(s) · ${cloudSyncState.sessions} session(s) · ${cloudSyncState.reports} report(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accentSuccess
+                    )
+                } else if (cloudSyncState is com.example.ui.CloudSyncState.Error) {
+                    Text(
+                        text = cloudSyncState.message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accentDanger
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    NeumorphicButton(
+                        text = if (isBusy) "Syncing…" else "Sync Device",
+                        icon = Icons.Rounded.Refresh,
+                        tone = NeuButtonTone.PRIMARY,
+                        enabled = !isBusy,
+                        onClick = onSyncNow,
+                        modifier = Modifier.weight(1f)
+                    )
+                    NeumorphicButton(
+                        text = "Sign Out",
+                        icon = Icons.Rounded.LinkOff,
+                        tone = NeuButtonTone.NEUTRAL,
+                        onClick = onSignOut,
+                        testTag = "sign_out_button"
+                    )
+                }
+            }
         }
 
         // Device Pairing & Keystore Auth

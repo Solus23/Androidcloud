@@ -79,6 +79,7 @@ fun LabDashboardScreen(
     permissions: PermissionSnapshot,
     settings: NexusSettings,
     deviceId: String,
+    cloudSyncState: com.example.ui.CloudSyncState,
     executionLive: ExecutionLiveState,
     pendingApprovalsCount: Int,
     recentAudits: List<AuditEntity>,
@@ -172,13 +173,12 @@ fun LabDashboardScreen(
                             .padding(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val (pairLabel, pairTone, pairIcon) = when (settings.pairingState) {
-                            PairingState.PAIRED -> Triple("PAIRED", NeuButtonTone.SUCCESS, Icons.Rounded.CloudDone)
-                            PairingState.PAIRING -> Triple("PAIRING…", NeuButtonTone.WARNING, Icons.Rounded.Sync)
-                            PairingState.AUTH_ERROR -> Triple("AUTH ERROR", NeuButtonTone.DANGER, Icons.Rounded.CloudOff)
-                            PairingState.UNPAIRED -> Triple("UNPAIRED", NeuButtonTone.NEUTRAL, Icons.Rounded.CloudOff)
+                        val (cloudLabel, cloudTone, cloudIcon) = when (cloudSyncState) {
+                            is com.example.ui.CloudSyncState.Live -> Triple("CLOUD LIVE", NeuButtonTone.SUCCESS, Icons.Rounded.CloudDone)
+                            is com.example.ui.CloudSyncState.Syncing -> Triple("SYNCING…", NeuButtonTone.WARNING, Icons.Rounded.Sync)
+                            is com.example.ui.CloudSyncState.Error -> Triple("CLOUD ERR", NeuButtonTone.DANGER, Icons.Rounded.CloudOff)
                         }
-                        StatusPill(label = pairLabel, tone = pairTone, icon = pairIcon)
+                        StatusPill(label = cloudLabel, tone = cloudTone, icon = cloudIcon)
                         StatusPill(
                             label = if (telemetry.isNetworkConnected) telemetry.networkTransport.uppercase() else "NO NET",
                             tone = if (telemetry.isNetworkConnected) NeuButtonTone.PRIMARY else NeuButtonTone.WARNING,
@@ -230,26 +230,15 @@ fun LabDashboardScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (settings.pairingState == PairingState.PAIRED) {
-                            NeumorphicButton(
-                                text = if (isBusy) "Syncing…" else "Sync Now",
-                                icon = Icons.Rounded.Sync,
-                                tone = NeuButtonTone.PRIMARY,
-                                enabled = !isBusy,
-                                onClick = onSyncNow,
-                                modifier = Modifier.weight(1f),
-                                testTag = "sync_now_button"
-                            )
-                        } else {
-                            NeumorphicButton(
-                                text = "Pair Backend",
-                                icon = Icons.Rounded.PhonelinkSetup,
-                                tone = NeuButtonTone.PRIMARY,
-                                onClick = onNavigateToSystem,
-                                modifier = Modifier.weight(1f),
-                                testTag = "pair_backend_cta"
-                            )
-                        }
+                        NeumorphicButton(
+                            text = if (isBusy) "Syncing…" else "Sync Cloud",
+                            icon = Icons.Rounded.Sync,
+                            tone = NeuButtonTone.PRIMARY,
+                            enabled = !isBusy,
+                            onClick = onSyncNow,
+                            modifier = Modifier.weight(1f),
+                            testTag = "sync_now_button"
+                        )
                         NeumorphicButton(
                             text = "STOP",
                             icon = Icons.Rounded.StopCircle,

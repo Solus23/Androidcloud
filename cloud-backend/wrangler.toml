@@ -1,0 +1,22 @@
+name = "nexus-devicelab-backend"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[vars]
+BACKEND_VERSION = "1.0.0"
+
+# Replace database_id with the output of:
+#   npx wrangler d1 create nexus-devicelab
+[[d1_databases]]
+binding = "DB"
+database_name = "nexus-devicelab"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Optional free-tier R2 bucket for larger PNG screenshots (up to 10 GB free).
+# If left commented out, small screenshots are stored inline in D1 (base64, capped at 512 KB).
+# [[r2_buckets]]
+# binding = "ARTIFACTS"
+# bucket_name = "nexus-devicelab-artifacts"
+
+# Set secrets securely via Wrangler (never commit values here):
+#   npx wrangler secret put ADMIN_BOOTSTRAP_TOKEN

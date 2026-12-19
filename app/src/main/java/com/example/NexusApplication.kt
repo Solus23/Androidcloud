@@ -29,6 +29,9 @@ class NexusApplication : Application() {
         private set
     lateinit var executionEngine: TestExecutionEngine
         private set
+    val cloudRepository: com.example.data.cloud.NexusCloudRepository by lazy {
+        com.example.data.cloud.NexusCloudRepository(this)
+    }
 
     override fun onCreate() {
         super.onCreate()
